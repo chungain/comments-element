@@ -58,3 +58,49 @@ test("댓글 API: 만들기, 답글, 해결, 권한", async (t) => {
   assert.equal((await call("bob", "GET", "/?page=%2Forders")).data.comments.length, 0, "원댓글을 지우면 답글도 지워집니다");
   assert.equal((await call("bob", "GET", "/missing/x")).status, 404);
 });
+
+test("구글 로그인: 회사 도메인만, 서명된 쿠키로 사용자 확인", async (t) => {
+  // Google tokeninfo 응답을 흉내 냅니다. 토큰 문자열이 곧 이메일
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const u = String(input);
+    if (!u.startsWith("https://oauth2.googleapis.com/tokeninfo")) return realFetch(input, init);
+    const email = new URL(u).searchParams.get("id_token")!;
+    if (email === "bad") return new Response("{}", { status: 400 });
+    const hd = email.split("@")[1];
+    return Response.json({ aud: "cid", iss: "https://accounts.google.com", email, email_verified: "true", hd, name: "Ain" });
+  }) as typeof fetch;
+  t.after(() => (globalThis.fetch = realFetch));
+
+  assert.throws(() => createCommentsHandler({ db: ":memory:", google: { clientId: "cid", domain: "sije.io", secret: "short" } }));
+  const handler = createCommentsHandler({ db: ":memory:", google: { clientId: "cid", domain: "sije.io", secret: "x".repeat(32) } });
+  const server = createServer((req, res) => void handler(req, res));
+  await new Promise<void>((r) => server.listen(0, r));
+  t.after(() => server.close());
+  const base = `http://localhost:${(server.address() as { port: number }).port}`;
+  const login = (credential: string) =>
+    fetch(`${base}/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ credential }) });
+
+  const anon = await fetch(base);
+  assert.equal(anon.status, 401);
+  assert.equal((await anon.json()).google, "cid", "401에 클라이언트 ID가 실려야 로그인 버튼을 그립니다");
+
+  assert.equal((await login("bad")).status, 401);
+  assert.equal((await login("eve@gmail.com")).status, 403);
+  assert.equal((await login("eve@sije.io.evil.com")).status, 403);
+
+  const ok = await login("ain@sije.io");
+  assert.equal(ok.status, 200);
+  const cookie = ok.headers.get("set-cookie")!;
+  assert.match(cookie, /HttpOnly/);
+  const session = cookie.split(";")[0];
+
+  const me = await fetch(base, { headers: { cookie: session } });
+  assert.deepEqual((await me.json()).me, { id: "ain@sije.io", admin: false });
+
+  // 서명을 건드린 쿠키는 거절합니다
+  const [payload] = session.split("=")[1].split(".");
+  const forged = Buffer.from(JSON.stringify({ id: "boss@sije.io", name: "Boss", exp: Date.now() + 1e9 })).toString("base64url");
+  assert.equal((await fetch(base, { headers: { cookie: `comments_session=${forged}.${session.split(".")[1]}` } })).status, 401);
+  assert.equal((await fetch(base, { headers: { cookie: `comments_session=${payload}.AAAA` } })).status, 401);
+});

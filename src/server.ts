@@ -4,8 +4,9 @@
 //   POST   /                { page, body, anchor? } 또는 { parentId, body }  (답글)
 //   PATCH  /:id             { status: "open" | "resolved" }
 //   DELETE /:id             (본인 또는 admin)
+//   POST   /login           { credential }  (google 옵션을 켰을 때: 구글 ID 토큰 → 로그인 쿠키)
 import { DatabaseSync } from "node:sqlite";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Anchor, Comment } from "./shared.ts";
 
@@ -19,9 +20,23 @@ export interface CommentUser {
 export interface CommentsServerOptions {
   /** SQLite 파일 경로, 또는 이미 연 node:sqlite DB. ui_comments 테이블을 만듭니다 */
   db: string | DatabaseSync;
-  /** 요청한 사람. null이면 401 */
-  getUser: (req: IncomingMessage) => CommentUser | null | Promise<CommentUser | null>;
+  /** 요청한 사람. null이면 401. google을 쓰면 빼세요 (로그인 쿠키로 사람을 찾습니다) */
+  getUser?: (req: IncomingMessage) => CommentUser | null | Promise<CommentUser | null>;
+  /** 기존 로그인이 없을 때: 구글 계정으로 로그인합니다 */
+  google?: GoogleLogin;
 }
+
+export interface GoogleLogin {
+  /** Google Cloud에서 만든 OAuth 클라이언트 ID */
+  clientId: string;
+  /** 이 도메인의 구글 워크스페이스 계정만 받습니다. 예: "sije.io" */
+  domain: string;
+  /** 로그인 쿠키 서명 키. 32자 이상의 무작위 문자열. 바꾸면 모두 로그아웃됩니다 */
+  secret: string;
+}
+
+const COOKIE = "comments_session";
+const SESSION_DAYS = 30;
 
 type Next = (err?: unknown) => void;
 
@@ -57,6 +72,10 @@ export function createCommentsHandler(opts: CommentsServerOptions) {
   const db = typeof opts.db === "string" ? new DatabaseSync(opts.db) : opts.db;
   db.exec(SCHEMA);
   const get = (id: string) => db.prepare("SELECT * FROM ui_comments WHERE id = ?").get(id) as unknown as Comment | undefined;
+  const google = opts.google;
+  if (google && google.secret.length < 32) throw new Error("google.secret은 32자 이상이어야 합니다.");
+  const getUser = google ? (req: IncomingMessage) => readSession(req, google.secret) : opts.getUser;
+  if (!getUser) throw new Error("getUser 또는 google 중 하나가 필요합니다.");
 
   return async function commentsHandler(req: IncomingMessage, res: ServerResponse, next?: Next) {
     const url = new URL(req.url ?? "/", "http://local");
@@ -65,7 +84,17 @@ export function createCommentsHandler(opts: CommentsServerOptions) {
     if (id.includes("/")) return notFound();
 
     try {
-      const user = await opts.getUser(req);
+      if (google && id === "login" && req.method === "POST") {
+        const { credential } = await readJson(req);
+        const u = await verifyGoogle(str(credential, "credential", 5000, 1), google);
+        res.setHeader(
+          "set-cookie",
+          `${COOKIE}=${signSession(u, google.secret)}; Path=/; Max-Age=${SESSION_DAYS * 86400}; HttpOnly; Secure; SameSite=Lax`,
+        );
+        return send(res, 200, { ok: true });
+      }
+
+      const user = await getUser(req);
       if (!user) throw new HttpError(401, "Sign in to use comments.");
 
       if (req.method === "GET" && !id) {
@@ -121,7 +150,8 @@ export function createCommentsHandler(opts: CommentsServerOptions) {
 
       return notFound();
     } catch (e) {
-      if (e instanceof HttpError) return send(res, e.status, { error: e.message });
+      // 401이면 화면이 구글 로그인 버튼을 그릴 수 있게 클라이언트 ID를 알려 줍니다
+      if (e instanceof HttpError) return send(res, e.status, { error: e.message, ...(e.status === 401 && google && { google: google.clientId }) });
       if (next) return next(e);
       console.error(e);
       return send(res, 500, { error: "Server error." });
@@ -171,4 +201,40 @@ function anchor(v: unknown): Anchor {
     throw new HttpError(400, "anchor.occurrence must be a non-negative integer.");
   }
   return { src: str(a.src, "anchor.src", 500, 1), tag: str(a.tag, "anchor.tag", 40, 1), text: str(a.text, "anchor.text", 200), occurrence };
+}
+
+// ponytail: 서명·만료 확인을 Google tokeninfo에 맡김. 로그인할 때만 부르므로 충분, 호출이 잦아지면 JWKS로 직접 검증
+async function verifyGoogle(token: string, g: GoogleLogin): Promise<CommentUser> {
+  const r = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(token)}`);
+  const t = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!r.ok || t.aud !== g.clientId || (t.iss !== "accounts.google.com" && t.iss !== "https://accounts.google.com")) {
+    throw new HttpError(401, "Google sign-in failed.");
+  }
+  const email = String(t.email ?? "").toLowerCase();
+  if (t.hd !== g.domain || String(t.email_verified) !== "true" || !email.endsWith(`@${g.domain}`)) {
+    throw new HttpError(403, `Only @${g.domain} accounts can comment.`);
+  }
+  return { id: email, name: typeof t.name === "string" && t.name ? t.name : email };
+}
+
+const hmac = (s: string, secret: string) => createHmac("sha256", secret).update(s).digest("base64url");
+
+function signSession(u: CommentUser, secret: string): string {
+  const payload = Buffer.from(JSON.stringify({ id: u.id, name: u.name, exp: Date.now() + SESSION_DAYS * 86400_000 })).toString("base64url");
+  return `${payload}.${hmac(payload, secret)}`;
+}
+
+function readSession(req: IncomingMessage, secret: string): CommentUser | null {
+  const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`).exec(req.headers.cookie ?? "");
+  const [payload, sig] = m ? m[1].split(".") : [];
+  if (!payload || !sig) return null;
+  const want = Buffer.from(hmac(payload, secret));
+  const got = Buffer.from(sig);
+  if (want.length !== got.length || !timingSafeEqual(want, got)) return null;
+  try {
+    const s = JSON.parse(Buffer.from(payload, "base64url").toString());
+    return s.exp > Date.now() ? { id: s.id, name: s.name } : null;
+  } catch {
+    return null;
+  }
 }

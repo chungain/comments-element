@@ -44,6 +44,8 @@ export function CommentLayer({ api = "/__comments", page: pageProp }: CommentLay
   const page = pageProp ?? path;
   const [comments, setComments] = useState<Comment[]>([]);
   const [me, setMe] = useState<Me | null>(null);
+  /** 로그인이 필요할 때 서버가 알려 준 구글 클라이언트 ID */
+  const [login, setLogin] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [picking, setPicking] = useState(false);
   const [pending, setPending] = useState<Anchor | null>(null);
@@ -59,6 +61,12 @@ export function CommentLayer({ api = "/__comments", page: pageProp }: CommentLay
   const load = useCallback(async () => {
     const r = await fetch(`${base}?page=${encodeURIComponent(page)}`);
     const d = await r.json().catch(() => null);
+    setLogin(r.status === 401 && typeof d?.google === "string" ? d.google : null);
+    if (r.status === 401 && d?.google) {
+      setMe(null);
+      setComments([]);
+      return;
+    }
     if (!r.ok) throw new Error(d?.error ?? `댓글을 불러오지 못했습니다 (HTTP ${r.status})`);
     setMe(d.me);
     setComments(d.comments);
@@ -212,6 +220,17 @@ export function CommentLayer({ api = "/__comments", page: pageProp }: CommentLay
               ✕
             </button>
           </div>
+          {login ? (
+            <>
+              {error && <div className="sc-error">{error}</div>}
+              <GoogleLogin
+                clientId={login}
+                onCredential={(credential) => void call("POST", `${base}/login`, { credential })}
+                onError={setError}
+              />
+            </>
+          ) : (
+          <>
           <div className="sc-tools">
             <button
               className={picking ? "sc-btn sc-primary" : "sc-btn"}
@@ -272,10 +291,50 @@ export function CommentLayer({ api = "/__comments", page: pageProp }: CommentLay
               />
             ))}
           </div>
+          </>
+          )}
         </div>
       )}
     </>,
     mount.root,
+  );
+}
+
+type Gsi = { accounts: { id: { initialize(o: object): void; renderButton(el: HTMLElement, o: object): void } } };
+let gsi: Promise<Gsi> | undefined;
+const loadGsi = () =>
+  (gsi ??= new Promise<Gsi>((ok, fail) => {
+    const s = document.createElement("script");
+    s.src = "https://accounts.google.com/gsi/client";
+    s.onload = () => ok((window as unknown as { google: Gsi }).google);
+    s.onerror = () => {
+      gsi = undefined;
+      fail(new Error("구글 로그인을 불러오지 못했습니다."));
+    };
+    document.head.append(s);
+  }));
+
+function GoogleLogin(p: { clientId: string; onCredential: (credential: string) => void; onError: (msg: string) => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let live = true;
+    loadGsi().then(
+      (g) => {
+        if (!live || !ref.current) return;
+        g.accounts.id.initialize({ client_id: p.clientId, callback: (r: { credential: string }) => p.onCredential(r.credential) });
+        g.accounts.id.renderButton(ref.current, { theme: "outline", size: "large", text: "signin_with" });
+      },
+      (e: Error) => p.onError(e.message),
+    );
+    return () => {
+      live = false;
+    };
+  }, [p.clientId]);
+  return (
+    <div className="sc-login">
+      <div className="sc-muted">댓글을 보고 달려면 회사 구글 계정으로 로그인하세요.</div>
+      <div ref={ref} />
+    </div>
   );
 }
 
@@ -460,6 +519,7 @@ const STYLES = `
 .sc-check{display:flex;align-items:center;gap:4px;cursor:pointer}
 .sc-error{margin:0 12px 8px;padding:6px 8px;border-radius:6px;background:#fdecea;color:#b42318}
 .sc-empty{padding:24px 8px;text-align:center}
+.sc-login{display:flex;flex-direction:column;align-items:flex-start;gap:12px;padding:16px 12px}
 .sc-thread{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid #e3e7ee;border-radius:8px;background:#fff}
 .sc-thread.resolved{opacity:.65}
 .sc-thread.focused{border-color:#3b5bff;box-shadow:0 0 0 2px rgba(59,91,255,.15)}

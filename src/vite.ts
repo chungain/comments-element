@@ -11,15 +11,20 @@ export interface CommentsPluginOptions {
    * 팀이 같이 보는 서버에 API를 따로 붙였으면 false (그때는 CommentLayer의 api를 그 주소로).
    */
   server?: false | (Pick<CommentsServerOptions, "db"> & Partial<Pick<CommentsServerOptions, "getUser">>);
+  /**
+   * vite build 결과물에도 data-comment-src를 붙입니다. 개발용 배포(S3 등)에서만 켜세요.
+   * 켜면 소스 파일 경로가 화면 HTML에 드러납니다.
+   */
+  build?: boolean;
 }
 
-/** 개발 서버에서만 동작합니다: JSX 요소에 소스 위치를 붙이고, 댓글 API를 엽니다. 배포 빌드에는 아무것도 넣지 않습니다. */
+/** JSX 요소에 소스 위치를 붙이고, 개발 서버에 댓글 API를 엽니다. 배포 빌드에는 build: true일 때만 위치를 넣습니다. */
 export function comments(opts: CommentsPluginOptions = {}): Plugin {
   const server = opts.server ?? { db: ".comments.db" };
   let root = process.cwd();
   return {
     name: "comments-element",
-    apply: "serve",
+    apply: opts.build ? undefined : "serve",
     enforce: "pre",
     configResolved(c) {
       root = c.root;

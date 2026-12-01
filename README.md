@@ -164,6 +164,45 @@ export default defineConfig({
 {import.meta.env.DEV && <CommentLayer api="/api/comments" />}
 ```
 
+### C. 개발용 배포(S3 + CloudFront)에서 PM, 디자이너가 쓸 때: 구글 로그인
+
+백엔드가 없고, 개발자가 아닌 사람이 배포된 개발 화면에 댓글을 다는 경우입니다. 댓글 서버는 이 저장소를 Railway 같은 곳에 그대로 띄웁니다.
+
+```
+S3 개발 빌드 ─ CloudFront ─┬─ /*            → S3
+                           └─ /__comments*  → Railway (이 저장소, npm start) → SQLite (볼륨)
+```
+
+**1) 구글 OAuth 클라이언트 ID**: Google Cloud 콘솔 → API 및 서비스 → 사용자 인증 정보 → OAuth 클라이언트 ID(웹 애플리케이션). "승인된 JavaScript 원본"에 CloudFront 주소(예: `https://dev.example.com`)를 넣습니다.
+
+**2) Railway**: 이 GitHub 저장소로 서비스를 만들고 볼륨을 `/data`에 붙인 뒤 환경 변수를 넣습니다. 시작 명령은 `npm start`입니다. 인스턴스는 1개로 둡니다(SQLite).
+
+| 변수 | 예 |
+|---|---|
+| `GOOGLE_CLIENT_ID` | `1234-abc.apps.googleusercontent.com` |
+| `COMMENTS_DOMAIN` | `sije.io` (이 도메인의 구글 워크스페이스 계정만 로그인) |
+| `COMMENTS_SECRET` | `openssl rand -base64 32` 결과. 바꾸면 모두 로그아웃됩니다 |
+| `COMMENTS_DB` | `/data/comments.db` (볼륨 안이어야 재배포해도 남습니다) |
+
+**3) CloudFront**: 동작(Behavior) `/__comments*`를 추가해 원본을 Railway 주소로 둡니다. 캐시 정책 `CachingDisabled`, 원본 요청 정책 `AllViewerExceptHostHeader`, 허용 메서드는 전부(GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE). 같은 주소에서 나가므로 CORS 설정이 필요 없고 로그인 쿠키도 그대로 갑니다.
+
+**4) 앱**: 개발용 배포 빌드에만 위치 정보와 레이어를 넣습니다. 아래는 `vite build --mode staging`으로 S3용 빌드를 만드는 경우입니다.
+
+```ts
+// vite.config.ts
+export default defineConfig(({ mode }) => ({
+  plugins: [comments({ server: false, build: mode === "staging" }), react()],
+}));
+```
+
+```tsx
+{(import.meta.env.DEV || import.meta.env.MODE === "staging") && <CommentLayer />}
+```
+
+패널을 열면 "Google로 로그인" 버튼이 나오고, 한 번 로그인하면 30일 동안 유지됩니다. 작성자는 구글 계정 이름으로 표시되고, 각자 자기 댓글만 지울 수 있습니다.
+
+`createCommentsHandler`에 `google: { clientId, domain, secret }`을 직접 넘겨 다른 서버에 붙일 수도 있습니다. 이때는 `getUser`를 빼세요.
+
 ### API
 
 붙인 경로(예: `/api/comments`) 기준입니다. 모든 요청에 `getUser`가 사용자를 돌려줘야 합니다.
@@ -175,6 +214,7 @@ export default defineConfig({
 | `POST /` (답글) | `{ parentId, body }` | `201 { id }`. 해결된 댓글에 답글이 달리면 다시 열립니다 |
 | `PATCH /:id` | `{ status: "open" \| "resolved" }` | `{ ok: true }`. 원댓글만 됩니다 |
 | `DELETE /:id` | | `{ ok: true }`. 본인 또는 admin만 되고, 답글도 함께 지워집니다 |
+| `POST /login` | `{ credential }` | `google` 옵션일 때만. 구글 ID 토큰을 확인하고 로그인 쿠키를 심습니다. 다른 도메인이면 403. 로그인 전 요청의 401 응답에는 `google: 클라이언트 ID`가 실립니다 |
 
 - `anchor`는 `{ src: "src/A.tsx:12:5", tag: "td", text: "PO-24001", occurrence: 0 }` 모양입니다. `occurrence`는 같은 줄에서 나온 요소가 여러 개일 때(표의 행 등) 몇 번째인지입니다.
 - `POST`와 `PATCH`는 `Content-Type: application/json`만 받습니다(그 외는 415). 다른 사이트의 폼이 로그인 쿠키를 달고 보내는 요청(CSRF)을 막기 위해서입니다.
@@ -185,7 +225,7 @@ export default defineConfig({
 
 - **위치가 붙는 것은 직접 쓴 HTML 태그(`div`, `td`, `button` …)뿐입니다.** `<Button>` 같은 컴포넌트나 라이브러리(MUI 등) 안쪽 요소를 클릭하면 그것을 감싼 가장 가까운 내 HTML 요소에 댓글이 달립니다.
 - **위치는 댓글을 단 시점의 코드 기준입니다.** 코드가 바뀌어 요소를 찾지 못하면 그 핀은 화면에 뜨지 않지만, 패널의 댓글과 "AI용 복사" 내용(태그, 글자 포함)은 그대로 남습니다.
-- **스테이징이나 배포 빌드에는 위치 정보가 없습니다.** 플러그인이 개발 서버에서만 동작하기 때문입니다. 그런 환경에서도 레이어를 띄우면 화면 전체 댓글만 달 수 있습니다.
+- **배포 빌드에는 기본으로 위치 정보가 없습니다.** 개발용 배포에서 위치가 필요하면 `comments({ build: true })`로 켭니다(C 참고). 켜면 소스 파일 경로가 화면 HTML에 드러나므로 실제 서비스 빌드에서는 켜지 마세요.
 - 번들러는 Vite만 지원합니다.
 - 패널이 열려 있으면 화면 오른쪽 340px를 가립니다. 닫으면 버튼만 남습니다.
 
