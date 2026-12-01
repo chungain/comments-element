@@ -203,6 +203,18 @@ export default defineConfig(({ mode }) => ({
 
 `createCommentsHandler`에 `google: { clientId, domain, secret }`을 직접 넘겨 다른 서버에 붙일 수도 있습니다. 이때는 `getUser`를 빼세요.
 
+#### 구글 대신 정해 둔 ID·비밀번호로
+
+구글 OAuth 클라이언트를 만들기 어렵다면, Railway 환경 변수에서 `GOOGLE_CLIENT_ID`·`COMMENTS_DOMAIN` 대신 `COMMENTS_USERS`를 넣습니다. 있으면 ID·비밀번호 로그인이 됩니다.
+
+| 변수 | 예 |
+|---|---|
+| `COMMENTS_USERS` | `ain:9fK2…,pm:Qx7v…` (ID에 `:`, 비밀번호에 `,`는 못 씁니다) |
+
+패널을 열면 ID·비밀번호 입력란이 나오고, 로그인하면 30일 동안 유지됩니다. 작성자는 ID로 표시됩니다. 사람을 더하거나 비밀번호를 바꾸려면 이 변수를 고치고 다시 배포합니다. 로그인 시도 횟수를 제한하지 않으므로 비밀번호는 `openssl rand -base64 18` 같은 무작위 값으로 만드세요.
+
+직접 붙일 때는 `password: { users: { ain: "비밀번호" }, secret }`을 넘깁니다.
+
 ### API
 
 붙인 경로(예: `/api/comments`) 기준입니다. 모든 요청에 `getUser`가 사용자를 돌려줘야 합니다.
@@ -215,6 +227,7 @@ export default defineConfig(({ mode }) => ({
 | `PATCH /:id` | `{ status: "open" \| "resolved" }` | `{ ok: true }`. 원댓글만 됩니다 |
 | `DELETE /:id` | | `{ ok: true }`. 본인 또는 admin만 되고, 답글도 함께 지워집니다 |
 | `POST /login` | `{ credential }` | `google` 옵션일 때만. 구글 ID 토큰을 확인하고 로그인 쿠키를 심습니다. 다른 도메인이면 403. 로그인 전 요청의 401 응답에는 `google: 클라이언트 ID`가 실립니다 |
+| `POST /login` | `{ id, password }` | `password` 옵션일 때만. 맞으면 로그인 쿠키를 심고, 틀리면 401. 로그인 전 요청의 401 응답에는 `password: true`가 실립니다 |
 
 - `anchor`는 `{ src: "src/A.tsx:12:5", tag: "td", text: "PO-24001", occurrence: 0 }` 모양입니다. `occurrence`는 같은 줄에서 나온 요소가 여러 개일 때(표의 행 등) 몇 번째인지입니다.
 - `POST`와 `PATCH`는 `Content-Type: application/json`만 받습니다(그 외는 415). 다른 사이트의 폼이 로그인 쿠키를 달고 보내는 요청(CSRF)을 막기 위해서입니다.

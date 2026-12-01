@@ -104,3 +104,33 @@ test("구글 로그인: 회사 도메인만, 서명된 쿠키로 사용자 확�
   assert.equal((await fetch(base, { headers: { cookie: `comments_session=${forged}.${session.split(".")[1]}` } })).status, 401);
   assert.equal((await fetch(base, { headers: { cookie: `comments_session=${payload}.AAAA` } })).status, 401);
 });
+
+test("ID·비밀번호 로그인: 맞는 ID와 비밀번호만, ID가 작성자", async (t) => {
+  const handler = createCommentsHandler({ db: ":memory:", password: { users: { ain: "pw-ain", pm: "pw-pm" }, secret: "x".repeat(32) } });
+  const server = createServer((req, res) => void handler(req, res));
+  await new Promise<void>((r) => server.listen(0, r));
+  t.after(() => server.close());
+  const base = `http://localhost:${(server.address() as { port: number }).port}`;
+  const login = (body: unknown) =>
+    fetch(`${base}/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+  const anon = await fetch(base);
+  assert.equal(anon.status, 401);
+  assert.equal((await anon.json()).password, true, "401에 password가 실려야 입력란을 그립니다");
+
+  assert.equal((await login({ id: "ain", password: "pw-pm" })).status, 401, "남의 비밀번호");
+  assert.equal((await login({ id: "ain", password: "" })).status, 401);
+  assert.equal((await login({ id: "eve", password: "pw-ain" })).status, 401, "없는 ID");
+  assert.equal((await login({ id: "constructor", password: "x" })).status, 401, "객체 기본 속성 이름");
+
+  const ok = await login({ id: "ain", password: "pw-ain" });
+  assert.equal(ok.status, 200);
+  const session = ok.headers.get("set-cookie")!.split(";")[0];
+  const cookie = { cookie: session };
+  assert.deepEqual((await (await fetch(base, { headers: cookie })).json()).me, { id: "ain", admin: false });
+
+  const post = await fetch(base, { method: "POST", headers: { ...cookie, "content-type": "application/json" }, body: JSON.stringify({ page: "/", body: "hi" }) });
+  assert.equal(post.status, 201);
+  const [c] = (await (await fetch(base, { headers: cookie })).json()).comments;
+  assert.equal(c.user_name, "ain");
+});

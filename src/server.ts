@@ -5,8 +5,9 @@
 //   PATCH  /:id             { status: "open" | "resolved" }
 //   DELETE /:id             (본인 또는 admin)
 //   POST   /login           { credential }  (google 옵션을 켰을 때: 구글 ID 토큰 → 로그인 쿠키)
+//                           { id, password } (password 옵션을 켰을 때: 정해 둔 ID·비밀번호 → 로그인 쿠키)
 import { DatabaseSync } from "node:sqlite";
-import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Anchor, Comment } from "./shared.ts";
 
@@ -20,10 +21,19 @@ export interface CommentUser {
 export interface CommentsServerOptions {
   /** SQLite 파일 경로, 또는 이미 연 node:sqlite DB. ui_comments 테이블을 만듭니다 */
   db: string | DatabaseSync;
-  /** 요청한 사람. null이면 401. google을 쓰면 빼세요 (로그인 쿠키로 사람을 찾습니다) */
+  /** 요청한 사람. null이면 401. google이나 password를 쓰면 빼세요 (로그인 쿠키로 사람을 찾습니다) */
   getUser?: (req: IncomingMessage) => CommentUser | null | Promise<CommentUser | null>;
   /** 기존 로그인이 없을 때: 구글 계정으로 로그인합니다 */
   google?: GoogleLogin;
+  /** 기존 로그인이 없을 때: 정해 둔 ID와 비밀번호로 로그인합니다 */
+  password?: PasswordLogin;
+}
+
+export interface PasswordLogin {
+  /** ID → 비밀번호. ID가 작성자 이름으로 보입니다 */
+  users: Record<string, string>;
+  /** 로그인 쿠키 서명 키. 32자 이상의 무작위 문자열. 바꾸면 모두 로그아웃됩니다 */
+  secret: string;
 }
 
 export interface GoogleLogin {
@@ -72,10 +82,11 @@ export function createCommentsHandler(opts: CommentsServerOptions) {
   const db = typeof opts.db === "string" ? new DatabaseSync(opts.db) : opts.db;
   db.exec(SCHEMA);
   const get = (id: string) => db.prepare("SELECT * FROM ui_comments WHERE id = ?").get(id) as unknown as Comment | undefined;
-  const google = opts.google;
-  if (google && google.secret.length < 32) throw new Error("google.secret은 32자 이상이어야 합니다.");
-  const getUser = google ? (req: IncomingMessage) => readSession(req, google.secret) : opts.getUser;
-  if (!getUser) throw new Error("getUser 또는 google 중 하나가 필요합니다.");
+  const { google, password } = opts;
+  const secret = google?.secret ?? password?.secret;
+  if (secret !== undefined && secret.length < 32) throw new Error("로그인 쿠키 secret은 32자 이상이어야 합니다.");
+  const getUser = secret !== undefined ? (req: IncomingMessage) => readSession(req, secret) : opts.getUser;
+  if (!getUser) throw new Error("getUser, google, password 중 하나가 필요합니다.");
 
   return async function commentsHandler(req: IncomingMessage, res: ServerResponse, next?: Next) {
     const url = new URL(req.url ?? "/", "http://local");
@@ -84,12 +95,12 @@ export function createCommentsHandler(opts: CommentsServerOptions) {
     if (id.includes("/")) return notFound();
 
     try {
-      if (google && id === "login" && req.method === "POST") {
-        const { credential } = await readJson(req);
-        const u = await verifyGoogle(str(credential, "credential", 5000, 1), google);
+      if (secret !== undefined && id === "login" && req.method === "POST") {
+        const b = await readJson(req);
+        const u = google ? await verifyGoogle(str(b.credential, "credential", 5000, 1), google) : checkPassword(b, password!);
         res.setHeader(
           "set-cookie",
-          `${COOKIE}=${signSession(u, google.secret)}; Path=/; Max-Age=${SESSION_DAYS * 86400}; HttpOnly; Secure; SameSite=Lax`,
+          `${COOKIE}=${signSession(u, secret)}; Path=/; Max-Age=${SESSION_DAYS * 86400}; HttpOnly; Secure; SameSite=Lax`,
         );
         return send(res, 200, { ok: true });
       }
@@ -150,8 +161,11 @@ export function createCommentsHandler(opts: CommentsServerOptions) {
 
       return notFound();
     } catch (e) {
-      // 401이면 화면이 구글 로그인 버튼을 그릴 수 있게 클라이언트 ID를 알려 줍니다
-      if (e instanceof HttpError) return send(res, e.status, { error: e.message, ...(e.status === 401 && google && { google: google.clientId }) });
+      // 401이면 화면이 로그인 버튼(구글) 또는 ID·비밀번호 입력란을 그릴 수 있게 알려 줍니다
+      if (e instanceof HttpError) {
+        const login = e.status === 401 && { ...(google && { google: google.clientId }), ...(password && { password: true }) };
+        return send(res, e.status, { error: e.message, ...login });
+      }
       if (next) return next(e);
       console.error(e);
       return send(res, 500, { error: "Server error." });
@@ -215,6 +229,17 @@ async function verifyGoogle(token: string, g: GoogleLogin): Promise<CommentUser>
     throw new HttpError(403, `Only @${g.domain} accounts can comment.`);
   }
   return { id: email, name: typeof t.name === "string" && t.name ? t.name : email };
+}
+
+// ponytail: 횟수 제한 없음. 비밀번호를 길게 무작위로 만들어 버팀, 공개 범위가 넓어지면 IP별 제한 추가
+function checkPassword(b: Record<string, unknown>, p: PasswordLogin): CommentUser {
+  const id = str(b.id, "id", 100, 1);
+  const given = typeof b.password === "string" ? b.password : "";
+  const want = Object.hasOwn(p.users, id) ? p.users[id] : undefined;
+  // 길이가 달라도 같은 시간이 걸리게 해시끼리 비교합니다
+  const digest = (s: string) => createHash("sha256").update(s).digest();
+  if (want === undefined || !timingSafeEqual(digest(want), digest(given))) throw new HttpError(401, "ID 또는 비밀번호가 맞지 않습니다.");
+  return { id, name: id };
 }
 
 const hmac = (s: string, secret: string) => createHmac("sha256", secret).update(s).digest("base64url");

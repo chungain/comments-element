@@ -51,6 +51,8 @@ export function CommentLayer({ api = "/__comments", page: pageProp }: CommentLay
   const [me, setMe] = useState<Me | null>(null);
   /** 로그인이 필요할 때 서버가 알려 준 구글 클라이언트 ID */
   const [login, setLogin] = useState<string | null>(null);
+  /** 로그인이 필요하고, 서버가 ID·비밀번호 방식일 때 */
+  const [passwordLogin, setPasswordLogin] = useState(false);
   const [open, setOpen] = useState(false);
   const [picking, setPicking] = useState(false);
   const [pending, setPending] = useState<Anchor | null>(null);
@@ -67,7 +69,8 @@ export function CommentLayer({ api = "/__comments", page: pageProp }: CommentLay
     const r = await fetch(`${base}?page=${encodeURIComponent(page)}`);
     const d = await r.json().catch(() => null);
     setLogin(r.status === 401 && typeof d?.google === "string" ? d.google : null);
-    if (r.status === 401 && d?.google) {
+    setPasswordLogin(r.status === 401 && d?.password === true);
+    if (r.status === 401 && (d?.google || d?.password)) {
       setMe(null);
       setComments([]);
       return;
@@ -228,6 +231,8 @@ export function CommentLayer({ api = "/__comments", page: pageProp }: CommentLay
           {error && <div className="sc-error">{error}</div>}
           {login ? (
             <GoogleLogin clientId={login} onCredential={(credential) => void call("POST", `${base}/login`, { credential })} onError={setError} />
+          ) : passwordLogin ? (
+            <PasswordLogin onSubmit={(id, password) => call("POST", `${base}/login`, { id, password })} />
           ) : (
             <>
               <div className="sc-tools">
@@ -350,6 +355,37 @@ function GoogleLogin(p: { clientId: string; onCredential: (credential: string) =
       <div className="sc-muted">댓글을 보고 달려면 회사 구글 계정으로 로그인하세요.</div>
       <div ref={ref} />
     </div>
+  );
+}
+
+function PasswordLogin(p: { onSubmit: (id: string, password: string) => Promise<boolean> }) {
+  const [id, setId] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <form
+      className="sc-login"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        await p.onSubmit(id.trim(), password);
+        setBusy(false);
+      }}
+    >
+      <div className="sc-muted">댓글을 보고 달려면 받은 ID와 비밀번호로 로그인하세요.</div>
+      <input className="sc-input" placeholder="ID" autoComplete="username" value={id} onChange={(e) => setId(e.target.value)} />
+      <input
+        className="sc-input"
+        type="password"
+        placeholder="비밀번호"
+        autoComplete="current-password"
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+      />
+      <button className="sc-btn sc-primary" disabled={!id.trim() || !password || busy}>
+        로그인
+      </button>
+    </form>
   );
 }
 
@@ -620,6 +656,7 @@ button.sc-anchor:hover{color:var(--blue)}
 .sc-field textarea{flex:1;min-width:0;max-height:124px;padding:5px 0;border:0;outline:none;resize:none;background:none;line-height:1.4}
 .sc-post{height:32px;padding:0 12px;font-size:14px}
 .sc-login{display:flex;flex-direction:column;align-items:flex-start;gap:12px;padding:8px 0}
+.sc-login .sc-input{flex:none;width:100%}
 .sc-muted{color:var(--cool-gray-600)}
 .sc-pin{position:fixed;z-index:2147483645;min-width:20px;height:20px;padding:0 5px;border:2px solid var(--white);border-radius:10px 10px 10px 2px;background:var(--blue);color:var(--white);font:600 11px/16px "Switzer","Pretendard",system-ui,sans-serif;cursor:pointer;box-shadow:0 1px 3px #24232e4d}
 .sc-pin.done{background:var(--cool-gray-500)}
