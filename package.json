@@ -1,0 +1,34 @@
+{
+  "name": "@sije/comments-element",
+  "version": "0.1.0",
+  "description": "개발 중인 React 앱 화면의 요소에 직접 다는 댓글 (Vite 플러그인 + 작은 서버 + React 레이어)",
+  "type": "module",
+  "exports": {
+    "./vite": "./dist/vite.js",
+    "./server": "./dist/server.js",
+    "./react": "./dist/react.js"
+  },
+  "files": ["dist"],
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "build": "tsc",
+    "prepare": "tsc",
+    "test": "node --test test/*.test.ts"
+  },
+  "peerDependencies": {
+    "react": ">=18",
+    "react-dom": ">=18",
+    "typescript": ">=5",
+    "vite": ">=5"
+  },
+  "peerDependenciesMeta": {
+    "vite": { "optional": true }
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.1.0"
+  }
+}
