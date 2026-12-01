@@ -21,7 +21,12 @@ const findEl = (src: string, occ: number | null) => {
   return all[occ ?? 0] ?? all[0] ?? null;
 };
 const fileLine = (src: string) => src.replace(/:(\d+):\d+$/, ":$1");
-const when = (s: string) => new Date(s).toLocaleString();
+const p2 = (n: number) => String(n).padStart(2, "0");
+/** 26.03.10 18:20:48 (Monolis 날짜 형식) */
+const when = (s: string) => {
+  const d = new Date(s);
+  return `${p2(d.getFullYear() % 100)}.${p2(d.getMonth() + 1)}.${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+};
 
 export function CommentLayer({ api = "/__comments", page: pageProp }: CommentLayerProps) {
   const base = api.replace(/\/+$/, "");
@@ -199,60 +204,78 @@ export function CommentLayer({ api = "/__comments", page: pageProp }: CommentLay
 
       {!open ? (
         <button className="sc-launch" onClick={() => setOpen(true)}>
-          댓글 {openThreads.length > 0 && <span className="sc-badge">{openThreads.length}</span>}
+          댓글 {openThreads.length > 0 && <span className="sc-count">{openThreads.length}</span>}
         </button>
       ) : (
         <div className="sc-panel">
           <div className="sc-head">
-            <b>댓글</b>
-            <span className="sc-muted sc-small sc-ellipsis" title={page}>
+            <span className="sc-title">댓글</span>
+            <span className="sc-caption sc-ellipsis" title={page}>
               {page}
             </span>
             <span className="sc-spacer" />
             <button
-              className="sc-x"
+              className="sc-close"
               title="닫기"
               onClick={() => {
                 setOpen(false);
                 setPicking(false);
               }}
             >
-              ✕
+              <IconClose />
             </button>
-          </div>
-          {login ? (
-            <>
-              {error && <div className="sc-error">{error}</div>}
-              <GoogleLogin
-                clientId={login}
-                onCredential={(credential) => void call("POST", `${base}/login`, { credential })}
-                onError={setError}
-              />
-            </>
-          ) : (
-          <>
-          <div className="sc-tools">
-            <button
-              className={picking ? "sc-btn sc-primary" : "sc-btn"}
-              onClick={() => {
-                setPending(null);
-                setPicking(!picking);
-              }}
-            >
-              {picking ? "요소 선택 중… (Esc)" : "+ 요소에 댓글"}
-            </button>
-            <span className="sc-spacer" />
-            <label className="sc-check">
-              <input type="checkbox" checked={showResolved} onChange={(e) => setShowResolved(e.target.checked)} />
-              해결됨 보기
-            </label>
           </div>
           {error && <div className="sc-error">{error}</div>}
-          <div className="sc-body">
-            {(pending || picking) && (
-              <NewComment
+          {login ? (
+            <GoogleLogin clientId={login} onCredential={(credential) => void call("POST", `${base}/login`, { credential })} onError={setError} />
+          ) : (
+            <>
+              <div className="sc-tools">
+                <button
+                  className={picking ? "sc-btn sc-primary" : "sc-btn"}
+                  onClick={() => {
+                    setPending(null);
+                    setPicking(!picking);
+                  }}
+                >
+                  {picking ? "요소 선택 중… (Esc)" : "+ 요소에 댓글"}
+                </button>
+                {openThreads.length > 1 && (
+                  <button className="sc-btn" onClick={() => copy("all", openThreads)}>
+                    {copied === "all" ? "복사했습니다" : `열린 댓글 ${openThreads.length}개 AI용 복사`}
+                  </button>
+                )}
+                <span className="sc-spacer" />
+                <label className="sc-check">
+                  <input type="checkbox" checked={showResolved} onChange={(e) => setShowResolved(e.target.checked)} />
+                  해결됨 보기
+                </label>
+              </div>
+              <div className="sc-list">
+                {visible.length === 0 && (
+                  <div className="sc-empty">
+                    {threads.length ? "열린 댓글이 없습니다." : "“+ 요소에 댓글”을 누르고 화면에서 요소를 클릭하세요."}
+                  </div>
+                )}
+                {visible.map((t) => (
+                  <ThreadView
+                    key={t.root.id}
+                    t={t}
+                    focused={focusId === t.root.id}
+                    copied={copied === t.root.id}
+                    canDelete={canDelete}
+                    onLocate={locate}
+                    onCopy={() => copy(t.root.id, [t])}
+                    onReply={(body) => call("POST", base, { parentId: t.root.id, body })}
+                    onStatus={(status) => void call("PATCH", `${base}/${t.root.id}`, { status })}
+                    onDelete={(id) => void call("DELETE", `${base}/${id}`)}
+                  />
+                ))}
+              </div>
+              <Composer
                 pending={pending}
-                onCancel={() => {
+                picking={picking}
+                onClearAnchor={() => {
                   setPending(null);
                   setPicking(false);
                 }}
@@ -265,33 +288,7 @@ export function CommentLayer({ api = "/__comments", page: pageProp }: CommentLay
                   return ok;
                 }}
               />
-            )}
-            {openThreads.length > 1 && (
-              <button className="sc-btn" onClick={() => copy("all", openThreads)}>
-                {copied === "all" ? "복사했습니다" : `열린 댓글 ${openThreads.length}개 AI용으로 복사`}
-              </button>
-            )}
-            {visible.length === 0 && !pending && !picking && (
-              <div className="sc-muted sc-empty">
-                {threads.length ? "열린 댓글이 없습니다." : "“+ 요소에 댓글”을 누르고 화면에서 요소를 클릭하세요."}
-              </div>
-            )}
-            {visible.map((t) => (
-              <ThreadView
-                key={t.root.id}
-                t={t}
-                focused={focusId === t.root.id}
-                copied={copied === t.root.id}
-                canDelete={canDelete}
-                onLocate={locate}
-                onCopy={() => copy(t.root.id, [t])}
-                onReply={(body) => call("POST", base, { parentId: t.root.id, body })}
-                onStatus={(status) => void call("PATCH", `${base}/${t.root.id}`, { status })}
-                onDelete={(id) => void call("DELETE", `${base}/${id}`)}
-              />
-            ))}
-          </div>
-          </>
+            </>
           )}
         </div>
       )}
@@ -299,6 +296,24 @@ export function CommentLayer({ api = "/__comments", page: pageProp }: CommentLay
     mount.root,
   );
 }
+
+// Monolis 아이콘 (Figma Icon/24 x-circle-filled, Icon/16 check-circle-filled)
+const IconClose = () => (
+  <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+    <path
+      fill="currentColor"
+      d="M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20ZM9.7 8.3a1 1 0 0 0-1.4 1.4l2.3 2.3-2.3 2.3a1 1 0 1 0 1.4 1.4l2.3-2.3 2.3 2.3a1 1 0 0 0 1.4-1.4L13.4 12l2.3-2.3a1 1 0 0 0-1.4-1.4L12 10.6 9.7 8.3Z"
+    />
+  </svg>
+);
+const IconCheck = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" style={{ flex: "none" }}>
+    <path
+      fill="var(--blue)"
+      d="M8 1.33a6.67 6.67 0 1 1 0 13.34A6.67 6.67 0 0 1 8 1.33Zm3.09 4.16a.67.67 0 0 0-.94.08L7.36 8.93 5.87 6.93a.67.67 0 0 0-1.07.8l2 2.67a.67.67 0 0 0 1.05.03l3.33-4a.67.67 0 0 0-.09-.94Z"
+    />
+  </svg>
+);
 
 type Gsi = { accounts: { id: { initialize(o: object): void; renderButton(el: HTMLElement, o: object): void } } };
 let gsi: Promise<Gsi> | undefined;
@@ -370,7 +385,27 @@ function Outline({ el, className, tip }: { el: Element; className: string; tip?:
   );
 }
 
-function NewComment(p: { pending: Anchor | null; onCancel: () => void; onSubmit: (body: string) => Promise<boolean> }) {
+function AnchorChip({ a, onClick }: { a: Anchor; onClick?: () => void }) {
+  const label = (
+    <>
+      &lt;{a.tag}&gt; {a.text && `“${a.text}” `}· {fileLine(a.src)}
+    </>
+  );
+  return onClick ? (
+    <button className="sc-anchor" title="화면에서 위치 보기" onClick={onClick}>
+      {label}
+    </button>
+  ) : (
+    <span className="sc-anchor">{label}</span>
+  );
+}
+
+function Composer(p: {
+  pending: Anchor | null;
+  picking: boolean;
+  onClearAnchor: () => void;
+  onSubmit: (body: string) => Promise<boolean>;
+}) {
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -378,40 +413,56 @@ function NewComment(p: { pending: Anchor | null; onCancel: () => void; onSubmit:
     if (p.pending) ref.current?.focus();
   }, [p.pending]);
 
+  // 줄 수에 맞춰 늘어납니다 (최대 높이는 CSS)
+  const fit = () => {
+    const t = ref.current;
+    if (!t) return;
+    t.style.height = "auto";
+    t.style.height = `${t.scrollHeight}px`;
+  };
+
   async function submit() {
     if (!body.trim() || busy) return;
     setBusy(true);
-    if (await p.onSubmit(body.trim())) setBody("");
+    if (await p.onSubmit(body.trim())) {
+      setBody("");
+      if (ref.current) ref.current.style.height = "";
+    }
     setBusy(false);
   }
 
   return (
-    <div className="sc-thread">
-      {p.pending ? (
-        <div className="sc-chip">
-          &lt;{p.pending.tag}&gt; {p.pending.text && <span className="sc-muted">“{p.pending.text}”</span>}
-          <span className="sc-muted sc-small"> · {fileLine(p.pending.src)}</span>
+    <div className="sc-compose">
+      {(p.pending || p.picking) && (
+        <div className="sc-target">
+          {p.pending ? (
+            <>
+              <AnchorChip a={p.pending} />
+              <button className="sc-x" title="요소 빼기" onClick={p.onClearAnchor}>
+                ✕
+              </button>
+            </>
+          ) : (
+            <span className="sc-caption">화면에서 댓글을 달 요소를 클릭하세요.</span>
+          )}
         </div>
-      ) : (
-        <div className="sc-muted sc-small">화면에서 댓글을 달 요소를 클릭하세요. 요소 없이 화면 전체에 달 수도 있습니다.</div>
       )}
-      <textarea
-        ref={ref}
-        className="sc-textarea"
-        rows={3}
-        placeholder="예: 이 열은 오른쪽 정렬, 천 단위 쉼표 (⌘/Ctrl+Enter)"
-        value={body}
-        onChange={(e) => setBody(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) void submit();
-        }}
-      />
-      <div className="sc-actions sc-end">
-        <button className="sc-btn sc-ghost" onClick={p.onCancel}>
-          취소
-        </button>
-        <button className="sc-btn sc-primary" disabled={!body.trim() || busy} onClick={submit}>
-          댓글 달기
+      <div className="sc-field">
+        <textarea
+          ref={ref}
+          rows={1}
+          placeholder={p.pending ? "이 요소에 댓글 쓰기… (⌘/Ctrl+Enter)" : "화면 전체에 댓글 쓰기… (⌘/Ctrl+Enter)"}
+          value={body}
+          onChange={(e) => {
+            setBody(e.target.value);
+            fit();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) void submit();
+          }}
+        />
+        <button className="sc-btn sc-primary sc-post" disabled={!body.trim() || busy} onClick={submit}>
+          등록
         </button>
       </div>
     </div>
@@ -437,22 +488,29 @@ function ThreadView(p: {
   }, [p.focused]);
 
   return (
-    <div ref={ref} className={`sc-thread ${c.status}${p.focused ? " focused" : ""}`} onMouseEnter={() => p.onLocate(c, false)}>
-      <div className="sc-thread-head">
-        <span className={c.status === "resolved" ? "sc-num done" : "sc-num"}>{p.t.number}</span>
-        {c.anchor_src ? (
-          <button className="sc-chip" title="화면에서 위치 보기" onClick={() => p.onLocate(c, true)}>
-            &lt;{c.anchor_tag}&gt; {c.anchor_text && <span className="sc-muted">“{c.anchor_text}”</span>}
-            <span className="sc-muted sc-small"> · {fileLine(c.anchor_src)}</span>
-          </button>
-        ) : (
-          <span className="sc-chip sc-muted">화면 전체</span>
-        )}
-      </div>
-      <Message c={c} canDelete={p.canDelete(c)} onDelete={p.onDelete} />
+    <div ref={ref} className={`sc-card ${c.status}${p.focused ? " focused" : ""}`} onMouseEnter={() => p.onLocate(c, false)}>
+      <Message c={c} badge={`#${p.t.number}`} canDelete={p.canDelete(c)} onDelete={p.onDelete} />
+      {c.anchor_src ? (
+        <AnchorChip
+          a={{ src: c.anchor_src, tag: c.anchor_tag ?? "", text: c.anchor_text ?? "", occurrence: c.anchor_occurrence ?? 0 }}
+          onClick={() => p.onLocate(c, true)}
+        />
+      ) : (
+        <span className="sc-anchor">화면 전체</span>
+      )}
       {p.t.replies.map((r) => (
         <Message key={r.id} c={r} canDelete={p.canDelete(r)} onDelete={p.onDelete} reply />
       ))}
+      {c.status === "resolved" && (
+        <div className="sc-status">
+          <IconCheck />
+          <div className="sc-status-text">
+            <b>해결됨</b>
+            <span className="sc-caption">답글을 달면 다시 열립니다</span>
+          </div>
+          <span className="sc-date">{when(c.resolved_at ?? c.created_at)}</span>
+        </div>
+      )}
       <div className="sc-actions">
         <input
           className="sc-input"
@@ -477,68 +535,95 @@ function ThreadView(p: {
   );
 }
 
-function Message({ c, canDelete, onDelete, reply }: { c: Comment; canDelete: boolean; onDelete: (id: string) => void; reply?: boolean }) {
+function Message(p: { c: Comment; badge?: string; canDelete: boolean; onDelete: (id: string) => void; reply?: boolean }) {
+  const { c } = p;
   return (
-    <div className={reply ? "sc-msg sc-reply" : "sc-msg"}>
-      <div className="sc-msg-head">
-        <b>{c.user_name}</b>
-        <span className="sc-muted sc-small">{when(c.created_at)}</span>
+    <div className={p.reply ? "sc-msg sc-reply" : "sc-msg"}>
+      <div className="sc-person">
+        <span className="sc-avatar">{c.user_name.slice(0, 1).toUpperCase()}</span>
+        <span className="sc-name">{c.user_name}</span>
+        {p.badge && <span className="sc-badge">{p.badge}</span>}
         <span className="sc-spacer" />
-        {canDelete && (
-          <button className="sc-x" title="지우기" onClick={() => confirm("이 댓글을 지울까요?") && onDelete(c.id)}>
+        <span className="sc-date">{when(c.created_at)}</span>
+        {p.canDelete && (
+          <button className="sc-x" title="지우기" onClick={() => confirm("이 댓글을 지울까요?") && p.onDelete(c.id)}>
             ✕
           </button>
         )}
       </div>
-      <div className="sc-msg-body">{c.body}</div>
+      <div className="sc-text">{c.body}</div>
     </div>
   );
 }
 
+// 색은 Monolis 토큰 (monolis-design assets/tokens.css), 모양은 Figma "FRP" 댓글 패널
 const STYLES = `
 :host{all:initial}
-.sc{font:13px/1.45 system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;color:#1b2430}
+.sc{
+  --ink:#24232e;--white:#fff;--blue:#5550ff;--blue-50:#f6f6ff;--blue-a10:#5550ff1a;
+  --cool-gray-100:#f5f8fc;--cool-gray-150:#ebf1f7;--cool-gray-200:#e3e9ef;--cool-gray-300:#dae0e6;--cool-gray-400:#c2cad1;
+  --cool-gray-500:#a1aab2;--cool-gray-600:#838c94;--cool-gray-700:#69727a;--cool-gray-800:#515961;
+  --danger:#f65959;--danger-50:#fff7f7;--warning:#ff9b3f;
+  font:500 14px/1.4 "Switzer","Pretendard",system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;color:var(--ink)
+}
 .sc *{box-sizing:border-box}
-.sc-launch{position:fixed;right:16px;bottom:16px;z-index:2147483646;display:flex;align-items:center;gap:6px;height:36px;padding:0 14px;border:0;border-radius:18px;background:#1b2430;color:#fff;font:600 13px system-ui,sans-serif;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.25)}
-.sc-badge{min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:#f04438;font-size:11px;line-height:18px;text-align:center}
-.sc-panel{position:fixed;top:0;right:0;bottom:0;width:340px;max-width:100vw;z-index:2147483646;display:flex;flex-direction:column;background:#fff;border-left:1px solid #e3e7ee;box-shadow:-4px 0 16px rgba(0,0,0,.08)}
-.sc-head{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid #e3e7ee}
-.sc-tools{display:flex;align-items:center;gap:8px;padding:8px 12px}
-.sc-body{flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:0 12px 12px}
+.sc :where(button,input,textarea){font:inherit;color:inherit}
+.sc-launch{position:fixed;right:16px;bottom:16px;z-index:2147483646;display:flex;align-items:center;gap:6px;height:36px;padding:0 14px;border:0;border-radius:100px;background:var(--ink);color:var(--white);font-weight:600;cursor:pointer;box-shadow:0 8px 20px #a1aab280}
+.sc-count{min-width:18px;height:18px;padding:0 5px;border-radius:100px;background:var(--danger);font-size:11px;line-height:18px;text-align:center}
+.sc-panel{position:fixed;top:16px;right:16px;bottom:16px;width:420px;max-width:calc(100vw - 32px);z-index:2147483646;display:flex;flex-direction:column;gap:16px;padding:16px;border-radius:16px;background:var(--white);box-shadow:0 8px 20px #a1aab280}
+.sc-head{display:flex;align-items:center;gap:12px;min-height:28px}
+.sc-title{flex:none;font-size:20px;font-weight:700}
+.sc-close{flex:none;display:flex;padding:0;border:0;background:none;color:var(--cool-gray-700);cursor:pointer}
+.sc-close:hover{color:var(--ink)}
 .sc-spacer{flex:1}
-.sc-muted{color:#6b7685}
-.sc-small{font-size:11px}
+.sc-caption{font-size:12px;font-weight:400;color:var(--cool-gray-600)}
 .sc-ellipsis{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sc-btn{height:28px;padding:0 10px;border:1px solid #d5dbe4;border-radius:6px;background:#fff;color:inherit;font:inherit;white-space:nowrap;cursor:pointer}
-.sc-btn:hover{background:#f4f6f9}
-.sc-btn:disabled{opacity:.5;cursor:default}
-.sc-primary,.sc-primary:hover{background:#3b5bff;border-color:#3b5bff;color:#fff}
-.sc-ghost{border-color:transparent;background:transparent}
-.sc-x{padding:2px 4px;border:0;background:none;color:#6b7685;font:inherit;cursor:pointer}
-.sc-x:hover{color:#f04438}
-.sc-check{display:flex;align-items:center;gap:4px;cursor:pointer}
-.sc-error{margin:0 12px 8px;padding:6px 8px;border-radius:6px;background:#fdecea;color:#b42318}
-.sc-empty{padding:24px 8px;text-align:center}
-.sc-login{display:flex;flex-direction:column;align-items:flex-start;gap:12px;padding:16px 12px}
-.sc-thread{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid #e3e7ee;border-radius:8px;background:#fff}
-.sc-thread.resolved{opacity:.65}
-.sc-thread.focused{border-color:#3b5bff;box-shadow:0 0 0 2px rgba(59,91,255,.15)}
-.sc-thread-head{display:flex;align-items:center;gap:6px;min-width:0}
-.sc-num{flex:none;min-width:20px;height:20px;padding:0 5px;border-radius:10px 10px 10px 2px;background:#f04438;color:#fff;font-size:11px;font-weight:600;line-height:20px;text-align:center}
-.sc-num.done{background:#8a96a3}
-.sc-chip{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 6px;border:0;border-radius:4px;background:#f4f6f9;color:inherit;font:12px ui-monospace,SFMono-Regular,Menlo,monospace;text-align:left}
-button.sc-chip{cursor:pointer}
-.sc-msg-head{display:flex;align-items:center;gap:6px}
-.sc-msg-body{white-space:pre-wrap;word-break:break-word}
-.sc-reply{padding-left:10px;border-left:2px solid #e3e7ee}
+.sc-tools{display:flex;align-items:center;gap:8px}
+.sc-list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:12px}
+.sc-empty{padding:24px 8px;text-align:center;font-size:12px;color:var(--cool-gray-600)}
+.sc-card{flex:none;display:flex;flex-direction:column;gap:12px;padding:16px;border-radius:8px;background:var(--white)}
+.sc-card:hover{background:var(--cool-gray-100)}
+.sc-card.focused{background:var(--blue-50)}
+.sc-card.resolved .sc-msg{opacity:.6}
+.sc-msg{display:flex;flex-direction:column;gap:12px}
+.sc-reply{padding-top:12px;border-top:1px solid var(--cool-gray-150)}
+.sc-person{display:flex;align-items:center;gap:8px;min-width:0}
+.sc-avatar{flex:none;width:20px;height:20px;border-radius:50%;background:var(--blue-a10);color:var(--blue);font-size:11px;font-weight:600;line-height:20px;text-align:center}
+.sc-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sc-badge{flex:none;padding:1px 6px 2px;border-radius:4px;background:var(--cool-gray-150);color:var(--cool-gray-700);font-size:12px}
+.sc-date{flex:none;font-size:12px;font-weight:400;color:var(--cool-gray-600)}
+.sc-text{padding:0 8px;white-space:pre-wrap;word-break:break-word}
+.sc-anchor{align-self:flex-start;max-width:100%;margin-left:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 6px;border:0;border-radius:4px;background:var(--cool-gray-100);color:var(--cool-gray-800);font:400 12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;text-align:left}
+.sc-target .sc-anchor{margin-left:0}
+button.sc-anchor{cursor:pointer}
+button.sc-anchor:hover{color:var(--blue)}
+.sc-status{display:flex;align-items:center;gap:8px;padding:12px 16px;border-radius:8px;background:linear-gradient(124deg,#eff1fe 0%,#effafc 100%)}
+.sc-status-text{flex:1;display:flex;flex-direction:column}
+.sc-status-text b{font-weight:600}
 .sc-actions{display:flex;align-items:center;gap:6px}
-.sc-end{justify-content:flex-end}
-.sc-input,.sc-textarea{width:100%;padding:5px 8px;border:1px solid #d5dbe4;border-radius:6px;background:#fff;color:inherit;font:inherit}
-.sc-input{flex:1;min-width:0;height:28px}
-.sc-textarea{resize:vertical}
-.sc-pin{position:fixed;z-index:2147483645;min-width:20px;height:20px;padding:0 5px;border:2px solid #fff;border-radius:10px 10px 10px 2px;background:#f04438;color:#fff;font:600 11px/16px system-ui,sans-serif;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.3)}
-.sc-pin.done{background:#8a96a3}
-.sc-hover{position:fixed;z-index:2147483644;pointer-events:none;border:2px solid #3b5bff;border-radius:3px;background:rgba(59,91,255,.08)}
-.sc-flash{position:fixed;z-index:2147483644;pointer-events:none;border:2px solid #f04438;border-radius:3px}
-.sc-tip{position:fixed;z-index:2147483645;pointer-events:none;padding:2px 6px;border-radius:4px;background:#1b2430;color:#fff;font:11px/1.4 ui-monospace,Menlo,monospace;white-space:nowrap}
+.sc-btn{height:28px;padding:0 10px;border:1px solid var(--cool-gray-200);border-radius:6px;background:var(--white);color:var(--cool-gray-700);font-size:13px;white-space:nowrap;cursor:pointer}
+.sc-btn:hover{background:var(--cool-gray-100)}
+.sc-primary,.sc-primary:hover{background:var(--blue);border-color:var(--blue);color:var(--white)}
+.sc-ghost{border-color:transparent;background:transparent}
+.sc-btn:disabled{background:var(--cool-gray-100);border-color:var(--cool-gray-100);color:var(--cool-gray-300);cursor:default}
+.sc-x{flex:none;padding:2px 4px;border:0;background:none;color:var(--cool-gray-600);cursor:pointer}
+.sc-x:hover{color:var(--danger)}
+.sc-check{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--cool-gray-700);cursor:pointer}
+.sc-check input{accent-color:var(--blue)}
+.sc-error{padding:8px 12px;border-radius:8px;background:var(--danger-50);color:var(--danger);font-size:12px}
+.sc-input{flex:1;min-width:0;height:28px;padding:0 8px;border:1px solid var(--cool-gray-300);border-radius:6px;background:var(--white);font-size:13px;outline:none}
+.sc-input:focus,.sc-field:focus-within{border-color:var(--ink)}
+.sc-input::placeholder,.sc-field textarea::placeholder{color:var(--cool-gray-400)}
+.sc-compose{flex:none;display:flex;flex-direction:column;gap:8px}
+.sc-target{display:flex;align-items:center;gap:4px;min-width:0}
+.sc-field{display:flex;align-items:flex-end;gap:8px;min-height:44px;padding:6px 6px 6px 12px;border:1px solid var(--cool-gray-300);border-radius:8px;background:var(--white)}
+.sc-field textarea{flex:1;min-width:0;max-height:124px;padding:5px 0;border:0;outline:none;resize:none;background:none;line-height:1.4}
+.sc-post{height:32px;padding:0 12px;font-size:14px}
+.sc-login{display:flex;flex-direction:column;align-items:flex-start;gap:12px;padding:8px 0}
+.sc-muted{color:var(--cool-gray-600)}
+.sc-pin{position:fixed;z-index:2147483645;min-width:20px;height:20px;padding:0 5px;border:2px solid var(--white);border-radius:10px 10px 10px 2px;background:var(--blue);color:var(--white);font:600 11px/16px "Switzer","Pretendard",system-ui,sans-serif;cursor:pointer;box-shadow:0 1px 3px #24232e4d}
+.sc-pin.done{background:var(--cool-gray-500)}
+.sc-hover{position:fixed;z-index:2147483644;pointer-events:none;border:2px solid var(--blue);border-radius:3px;background:var(--blue-a10)}
+.sc-flash{position:fixed;z-index:2147483644;pointer-events:none;border:2px solid var(--warning);border-radius:3px}
+.sc-tip{position:fixed;z-index:2147483645;pointer-events:none;padding:2px 6px;border-radius:4px;background:#24232ecc;color:var(--white);font:11px/1.4 ui-monospace,Menlo,monospace;white-space:nowrap}
 `;
